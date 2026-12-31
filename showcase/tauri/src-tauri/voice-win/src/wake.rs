@@ -1,7 +1,7 @@
-// The wake phrase, "Hey Jarvis": a port of WakeWord in voice/main.swift (keep the two in step). A greeting, then the
-// name, at the start of something said (the text's start or after a sentence end). Near-misses the recogniser writes
-// count too ("Jervis", "Jarvis's", "Jar vis"). The name can be the user's own ("Hey Friday"); the greeting stays, so
-// the name alone in a sentence never wakes it.
+// The wake phrase, "Hey Jarvis" or "Jarvis": a port of WakeWord in voice/main.swift (keep the two in step). An optional
+// greeting, then the name, at the start of something said (the text's start or after a sentence end). Near-misses the
+// recogniser writes count too ("Jervis", "Jarvis's", "Jar vis"). The name can be the user's own ("Hey Friday" or
+// "Friday"); matching only at the start or after a sentence end keeps the name mid-sentence from waking it.
 
 const GREETINGS: [&str; 5] = ["hey", "hi", "hay", "heya", "hiya"];
 const DEFAULT_NAMES: [&str; 1] = ["jarvis"];
@@ -81,6 +81,7 @@ impl WakeWord {
     pub fn scan(&self, text: &str) -> Scan {
         let words = tokens(text);
         let mut closest: Option<usize> = None;
+        // First check greeting + name ("Hey Jarvis", "Hi Jarvis", etc.).
         for i in 0..words.len().saturating_sub(1) {
             let w = &words[i];
             if !GREETINGS.contains(&w.word.as_str()) {
@@ -97,6 +98,23 @@ impl WakeWord {
             // Split in two ("Jar vis"): joined, it must be a closer match.
             if i + 2 < words.len() {
                 candidates.push((words[i + 1].word.clone() + &words[i + 2].word, words[i + 2].end, self.allowed_edits() - 1));
+            }
+            for (name, end, allowed) in candidates {
+                let d = self.distance(&name);
+                closest = Some(closest.map_or(d, |c| c.min(d)));
+                if (d as i64) <= allowed && self.plausible(&name) && at_start {
+                    let rest = text[end..].trim_start_matches(|c: char| !c.is_alphanumeric());
+                    return Scan { rest: Some(rest.trim().to_string()), distance: Some(d) };
+                }
+            }
+        }
+        // Also allow the wake name alone ("Jarvis") at the very start of speech or after a sentence end.
+        for i in 0..words.len() {
+            let before = &text[if i == 0 { 0 } else { words[i - 1].end }..words[i].start];
+            let at_start = i == 0 || before.contains(['.', '?', '!']);
+            let mut candidates = vec![(words[i].word.clone(), words[i].end, self.allowed_edits())];
+            if i + 1 < words.len() {
+                candidates.push((words[i].word.clone() + &words[i + 1].word, words[i + 1].end, self.allowed_edits() - 1));
             }
             for (name, end, allowed) in candidates {
                 let d = self.distance(&name);
@@ -199,15 +217,25 @@ mod tests {
             ("Hey Service", None),
             ("Hey Harvey", None),
             ("Hey jars is ready", None),
-            ("Jarvis is great", None),
+            ("Jarvis", Some("")),
+            ("Jarvis, open Safari.", Some("open Safari.")),
+            ("jarvis open safari", Some("open safari")),
+            ("JARVIS! What's on today?", Some("What's on today?")),
+            ("Jervis, open Notes", Some("open Notes")),
+            ("Jarvis's, open Notes", Some("open Notes")),
+            ("Jar vis, hello", Some("hello")),
+            ("That's it. Jarvis, open Mail", Some("open Mail")),
+            ("Jarvis is great", Some("is great")),
             ("I told him hey Jarvis", None),
+            ("I told him Jarvis", None),
+            ("I told Jarvis", None),
             ("Um hey Jarvis, open Mail", Some("open Mail")),
             ("Okay, hi Jarvis", Some("")),
             ("The hey Jervis what time is it", Some("what time is it")),
             ("So I said hey Jarvis", None),
             ("Hey there", None),
             ("Hey", None),
-            ("Hey. Jarvis", None),
+            ("Hey. Jarvis", Some("")),
             ("", None),
         ] {
             check(&w, text, want);
@@ -218,6 +246,8 @@ mod tests {
     fn dropping_takes_the_first_words_off() {
         assert_eq!(dropping(2, "Hey Jervis, what time is it?"), "what time is it?");
         assert_eq!(dropping(2, "Hey Jervis"), "");
+        assert_eq!(dropping(1, "Jervis, what time is it?"), "what time is it?");
+        assert_eq!(dropping(1, "Jervis"), "");
         assert_eq!(dropping(3, "Um hey Jervis open Mail"), "open Mail");
         assert_eq!(dropping(0, "open Mail"), "open Mail");
     }
@@ -235,22 +265,28 @@ mod tests {
             ("hi friday what time is it", Some("what time is it")),
             ("Hey Fryday, open Notes", Some("open Notes")),
             ("Hey Fri day, hello", Some("hello")),
+            ("Friday", Some("")),
+            ("Friday, open Safari.", Some("open Safari.")),
             ("Hey Monday", None),
             ("Hey Jarvis", None),
-            ("Friday is great", None),
+            ("Jarvis", None),
             ("I told him hey Friday", None),
+            ("I told him Friday", None),
         ] {
             check(&w, text, want);
         }
         assert!(w.set_name(Some("Nova")));
         check(&w, "Hey Nova, play music", Some("play music"));
+        check(&w, "Nova, play music", Some("play music"));
         check(&w, "Hey Nora", None);
         assert!(w.set_name(Some("Jarvis")), "the default's own name");
         assert_eq!(w.custom(), None);
         assert!(w.set_name(Some("")));
         assert_eq!(w.custom(), None);
         check(&w, "Hey Jarvis, open Mail", Some("open Mail"));
+        check(&w, "Jarvis, open Mail", Some("open Mail"));
         check(&w, "Hey Friday", None);
+        check(&w, "Friday", None);
         assert!(w.set_name(None));
     }
 }

@@ -474,9 +474,10 @@ final class AutoGain {
     }
 }
 
-// The wake phrase, "Hey Jarvis": a greeting, then the name, at the start of something said (the text's start or
-// after a sentence end). Near-misses the recogniser writes count too ("Jervis", "Jarvis's", "Jar vis").
-// The name can be the user's own ("Hey Friday"); the greeting stays, so the name alone in a sentence never wakes it.
+// The wake phrase, "Hey Jarvis" or "Jarvis": an optional greeting, then the name, at the start of something said
+// (the text's start or after a sentence end). Near-misses the recogniser writes count too ("Jervis", "Jarvis's", "Jar vis").
+// The name can be the user's own ("Hey Friday" or "Friday"); matching only at the start or after a sentence end keeps
+// the name mid-sentence from waking it.
 enum WakeWord {
     static let greetings: Set<String> = ["hey", "hi", "hay", "heya", "hiya"]
     static let defaultNames = ["jarvis"]
@@ -528,6 +529,7 @@ enum WakeWord {
     static func scan(_ text: String) -> (rest: String?, distance: Int?, miss: String?) {
         let words = tokens(text)
         var closest: Int?, late = false
+        // First check greeting + name ("Hey Jarvis", "Hi Jarvis", etc.).
         for (i, w) in words.enumerated() where greetings.contains(w.word) && i + 1 < words.count {
             let before = text[(i == 0 ? text.startIndex : words[i - 1].range.upperBound) ..< w.range.lowerBound]
             // Up to two stray words may come first ("um", "okay", a cough heard as "the"); live text rarely has a full stop.
@@ -537,6 +539,22 @@ enum WakeWord {
             var candidates = [(words[i + 1].word, words[i + 1].range.upperBound, allowedEdits)]
             // Split in two ("Jar vis"): joined, it must be a closer match.
             if i + 2 < words.count { candidates.append((words[i + 1].word + words[i + 2].word, words[i + 2].range.upperBound, allowedEdits - 1)) }
+            for (name, end, allowed) in candidates {
+                let d = distance(name)
+                closest = min(closest ?? d, d)
+                if d <= allowed && plausible(name) {
+                    guard atStart else { late = true; continue }
+                    let rest = text[end...].drop(while: { !$0.isLetter && !$0.isNumber })
+                    return (String(rest).trimmingCharacters(in: .whitespacesAndNewlines), d, nil)
+                }
+            }
+        }
+        // Also allow the wake name alone ("Jarvis") at the very start of speech or after a sentence end.
+        for i in words.indices {
+            let before = text[(i == 0 ? text.startIndex : words[i - 1].range.upperBound) ..< words[i].range.lowerBound]
+            let atStart = i == 0 || before.contains(where: { ".?!".contains($0) })
+            var candidates = [(words[i].word, words[i].range.upperBound, allowedEdits)]
+            if i + 1 < words.count { candidates.append((words[i].word + words[i + 1].word, words[i + 1].range.upperBound, allowedEdits - 1)) }
             for (name, end, allowed) in candidates {
                 let d = distance(name)
                 closest = min(closest ?? d, d)
@@ -1466,20 +1484,32 @@ if args.contains("--test-wake") {
     check("Hey Service", nil)
     check("Hey Harvey", nil)
     check("Hey jars is ready", nil)
-    check("Jarvis is great", nil)
+    check("Jarvis", "")
+    check("Jarvis, open Safari.", "open Safari.")
+    check("jarvis open safari", "open safari")
+    check("JARVIS! What's on today?", "What's on today?")
+    check("Jervis, open Notes", "open Notes")
+    check("Jarvis's, open Notes", "open Notes")
+    check("Jar vis, hello", "hello")
+    check("That's it. Jarvis, open Mail", "open Mail")
+    check("Jarvis is great", "is great")
     check("I told him hey Jarvis", nil)
+    check("I told him Jarvis", nil)
+    check("I told Jarvis", nil)
     check("Um hey Jarvis, open Mail", "open Mail")
     check("Okay, hi Jarvis", "")
     check("The hey Jervis what time is it", "what time is it")
     check("So I said hey Jarvis", nil)
     check("Hey there", nil)
     check("Hey", nil)
-    check("Hey. Jarvis", nil)
+    check("Hey. Jarvis", "")
     check("", nil)
     // A later reading of the take that no longer matches the phrase: its words still come off.
     func dropped(_ n: Int, _ text: String, _ want: String) { let got = WakeWord.dropping(n, from: text); print("\(got == want ? "ok" : "FAIL") drop \(n) \"\(text)\" -> \"\(got)\""); if got != want { bad += 1 } }
     dropped(2, "Hey Jervis, what time is it?", "what time is it?")
     dropped(2, "Hey Jervis", "")
+    dropped(1, "Jervis, what time is it?", "what time is it?")
+    dropped(1, "Jervis", "")
     dropped(3, "Um hey Jervis open Mail", "open Mail")
     dropped(0, "open Mail", "open Mail")
     // A name of the user's own.
@@ -1492,18 +1522,25 @@ if args.contains("--test-wake") {
     check("hi friday what time is it", "what time is it")
     check("Hey Fryday, open Notes", "open Notes")
     check("Hey Fri day, hello", "hello")
+    check("Friday", "")
+    check("Friday, open Safari.", "open Safari.")
     check("Hey Monday", nil)
     check("Hey Jarvis", nil)
-    check("Friday is great", nil)
+    check("Jarvis", nil)
     check("I told him hey Friday", nil)
+    check("I told him Friday", nil)
     named(true, "Nova")
     check("Hey Nova, play music", "play music")
+    check("Nova, play music", "play music")
     check("Hey Nora", nil) // a short name must be heard exactly
     named(true, "Jarvis") // the default's own name: back to the default
     check("Hey Jarvis, open Mail", "open Mail")
+    check("Jarvis, open Mail", "open Mail")
     named(true, "")
     check("Hey Jarvis, open Mail", "open Mail")
+    check("Jarvis, open Mail", "open Mail")
     check("Hey Friday", nil)
+    check("Friday", nil)
     exit(bad == 0 ? 0 : 1)
 }
 // --test-snap checks which drawn paths count as a circled area; exits 1 on a failure.
